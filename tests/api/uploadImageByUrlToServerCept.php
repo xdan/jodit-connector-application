@@ -56,6 +56,12 @@ $I->seeResponseContainsJson([
 
 $I->seeResponseJsonMatchesXpath('//data/newfilename');
 
+$I->sendGet('?action=fileUploadRemote&source=test&custom_config=%7B%22allowPrivateNetworkUploads%22%3Atrue%7D&url=' . urlencode('http://127.0.0.1:8082/artio.jpg'));
+$I->seeResponseContainsJson(['success' => false, 'data' => ['code' => 409]]);
+$I->assertSame(
+    hash_file('sha256', __DIR__ . '/../fixtures/artio.jpg'),
+    hash_file('sha256', __DIR__ . '/../files/artio.jpg')
+);
 
 $I->sendGet('?action=fileRemove&source=test&name=artio.jpg');
 $I->seeResponseIsJson();
@@ -67,6 +73,14 @@ $I->seeResponseContainsJson([
     ]
 ]);
 
+$I->sendGet('?action=fileUploadRemote&source=test&path=folder1&custom_config=%7B%22allowPrivateNetworkUploads%22%3Atrue%7D&url=' . urlencode('http://127.0.0.1:8082/artio.jpg'));
+$I->seeResponseContainsJson(['success' => true, 'data' => [
+    'baseurl' => 'http://localhost:8081/files/folder1/',
+    'newfilename' => 'artio.jpg'
+]]);
+$I->assertFileExists(__DIR__ . '/../files/folder1/artio.jpg');
+$I->sendGet('?action=fileRemove&source=test&path=folder1&name=artio.jpg');
+$I->seeResponseContainsJson(['success' => true]);
 
 
 

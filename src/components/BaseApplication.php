@@ -206,7 +206,6 @@ abstract class BaseApplication {
 
 		$this->action = $this->request->action ?: 'default';
 
-		$this->config->access->setAccessList($this->config->accessControl);
 		Jodit::$app = $this;
 	}
 
@@ -388,11 +387,19 @@ abstract class BaseApplication {
 					$fileName = Helper::makeSafe($files['name'][$i]);
 					$new_path = $path . $fileName;
 
+					$this->config->checkSourcePermission(
+						$source,
+						$this->action,
+						$path,
+						pathinfo($fileName, PATHINFO_EXTENSION)
+					);
+					File::validateUpload($tmp_name, $fileName, $source);
+
 					if (file_exists($new_path)) {
 						// Overwriting on the client's request destroys a file, so it needs the remove permission too
 						if ($onExists === 'replace') {
-							$this->config->access->checkPermission(
-								$this->config->getUserRole(),
+							$this->config->checkSourcePermission(
+								$source,
 								'FILE_REMOVE',
 								$new_path
 							);
@@ -420,41 +427,7 @@ abstract class BaseApplication {
 						);
 					}
 
-					$file = $source->makeFile($new_path);
-
-					try {
-						$this->config->access->checkPermission(
-							$this->config->getUserRole(),
-							$this->action,
-							$source->getRoot(),
-							pathinfo($file->getPath(), PATHINFO_EXTENSION)
-						);
-					} catch (Exception $e) {
-						$file->remove();
-						throw $e;
-					}
-
-					if (!$file->isSafeFile($source)) {
-						$file->remove();
-						throw new Exception(
-							'File type is not in the whitelist',
-							Consts::ERROR_CODE_FORBIDDEN
-						);
-					}
-
-					if (
-						$source->maxFileSize and
-						$file->getSize() >
-							Helper::convertToBytes($source->maxFileSize)
-					) {
-						$file->remove();
-						throw new Exception(
-							'File size exceeds the maximum allowed size',
-							Consts::ERROR_CODE_FORBIDDEN
-						);
-					}
-
-					$output[] = $file;
+					$output[] = $source->makeFile($new_path);
 				}
 			}
 		} catch (Exception $e) {

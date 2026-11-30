@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Jodit\actions;
 
 use Jodit\components\Config;
+use Jodit\components\File as UploadedFile;
 use Jodit\components\Request;
 use Jodit\Consts;
 use Jodit\Helper;
@@ -34,13 +35,9 @@ trait File {
 			);
 		}
 
-		// SSRF guard: http/https only, and never a loopback/private/link-local
-		// host (unless explicitly allowed for a trusted internal setup).
-		if (!$this->config->allowPrivateNetworkUploads) {
-			Helper::assertPublicHttpUrl($url);
-		}
-
 		$result = parse_url($url);
+
+		Helper::assertHttpScheme($result['scheme'] ?? '');
 
 		if (!isset($result['host']) || !isset($result['path'])) {
 			throw new Exception(
@@ -59,34 +56,50 @@ trait File {
 		}
 
 		$source = $this->config->getCompatibleSource($this->request->source);
+		$path = $source->getPath();
+		if (!is_dir($path)) {
+			throw new Exception('Upload destination must be a directory', Consts::ERROR_CODE_BAD_REQUEST);
+		}
+		$destination = $path . $filename;
 
-		Helper::downloadRemoteFile(
-			$url,
-			$source->getRoot() . $filename,
-			!$this->config->allowPrivateNetworkUploads
+		$this->config->checkSourcePermission(
+			$source,
+			$this->action,
+			$path,
+			pathinfo($filename, PATHINFO_EXTENSION)
 		);
 
-		$file = $source->makeFile($source->getRoot() . $filename);
-
-		try {
-			if (!$file->isSafeFile($source)) {
-				throw new Exception('Bad file', Consts::ERROR_CODE_FORBIDDEN);
-			}
-
-			$this->config->access->checkPermission(
-				$this->config->getUserRole(),
-				$this->action,
-				$source->getRoot(),
-				$file->getExtension()
-			);
-		} catch (Exception $e) {
-			$file->remove();
-			throw $e;
+		if (!UploadedFile::canUpload($filename, $source)) {
+			throw new Exception('Bad file', Consts::ERROR_CODE_FORBIDDEN);
 		}
 
+		if (file_exists($destination) || is_link($destination)) {
+			throw new Exception('File already exists', Consts::ERROR_CODE_CONFLICT);
+		}
+
+		$temporary = tempnam(sys_get_temp_dir(), 'jodit-download-');
+		if ($temporary === false) {
+			throw new Exception('Unable to stage download', Consts::ERROR_CODE_IS_NOT_WRITEBLE);
+		}
+
+		try {
+			Helper::downloadRemoteFile(
+				$url,
+				$temporary,
+				!$this->config->allowPrivateNetworkUploads
+			);
+			UploadedFile::validateUpload($temporary, $filename, $source);
+			Helper::publishNewFile($temporary, $destination);
+		} finally {
+			unlink($temporary);
+		}
+
+		$directory = substr($path, strlen($source->getRoot()));
+		$urlPath = implode('/', array_map('rawurlencode', explode(Consts::DS, $directory)));
+
 		return [
-			'newfilename' => $file->getName(),
-			'baseurl' => $source->baseurl,
+			'newfilename' => $filename,
+			'baseurl' => rtrim($source->baseurl, '/') . '/' . $urlPath,
 		];
 	}
 
@@ -99,6 +112,9 @@ trait File {
 
 		$root = $source->getRoot();
 		$path = $source->getPath();
+		if (!is_dir($path)) {
+			throw new Exception('Upload destination must be a directory', Consts::ERROR_CODE_BAD_REQUEST);
+		}
 
 		$this->config->access->checkPermission(
 			$this->config->getUserRole(),

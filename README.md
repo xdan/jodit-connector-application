@@ -10,6 +10,12 @@ Default application for project [Jodit Application](https://github.com/xdan/jodi
 > This module is a framework for building a Jodit backend.
 Its installation is best done via https://github.com/xdan/jodit-connectors
 
+### Upload behavior
+
+- Both upload actions enforce global and source-specific permissions before writing files.
+- Remote uploads use the requested source directory and return a conflict if the destination already exists. The filesystem must support hard links for atomic publication.
+- SVG and compressed SVG uploads are rejected. Existing SVG files and generated thumbnails remain readable; audit existing user-supplied SVGs before serving them from a trusted origin.
+
 ### Run tests
 
 Install full requires including dev

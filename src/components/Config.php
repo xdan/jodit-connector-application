@@ -107,8 +107,8 @@ class Config {
 			$path = $source->getPath();
 
 			try {
-				$this->access->checkPermission(
-					$this->getUserRole(),
+				$this->checkSourcePermission(
+					$source,
 					$action,
 					$path
 				);
@@ -171,6 +171,7 @@ class Config {
 		$this->data = is_array($data) ? (object)$data : $data;
 		$this->sourceName = $sourceName;
 		$this->access = new AccessControl();
+		$this->access->setAccessList($this->data->accessControl ?? []);
 
 		if ($parent === null) {
 			if (!$this->baseurl) {
@@ -246,7 +247,7 @@ class Config {
 		$path = realpath(Helper::normalizePath($root . $relativePath));
 
 		//always check whether we are below the root category is not reached
-		if ($path && strpos($path . Consts::DS, $root) !== false) {
+		if ($path && str_starts_with($path . Consts::DS, $root)) {
 			$root = $path;
 			if (is_dir($root)) {
 				$root .= Consts::DS;
@@ -281,8 +282,8 @@ class Config {
 			);
 		}
 
-		$source->access->checkPermission(
-			$source->getUserRole(),
+		$this->checkSourcePermission(
+			$source,
 			Jodit::$app->action,
 			$source->getPath()
 		);
@@ -298,34 +299,33 @@ class Config {
 			$sourceName = null;
 		}
 
-		if ($sourceName) {
-			$source = $this->getSource($sourceName);
-
-			$this->access->checkPermission(
-				$this->getUserRole(),
-				Jodit::$app->action,
-				$source->getPath()
-			);
-
-			return $source;
+		if ($sourceName !== null && $sourceName !== '') {
+			return $this->getSource($sourceName);
 		}
 
-		if ($sourceName === null || $sourceName === '') {
-			foreach ($this->sources as $key => $item) {
-				try {
-					return $item->getCompatibleSource();
-				} catch (Exception $e) {
-				}
+		foreach ($this->sources as $source) {
+			try {
+				$this->checkSourcePermission(
+					$source,
+					Jodit::$app->action,
+					$source->getPath()
+				);
+				return $source;
+			} catch (Exception $e) {
 			}
 		}
 
-		$this->access->checkPermission(
-			$this->getUserRole(),
-			Jodit::$app->action,
-			$this->getPath()
-		);
+		throw new Exception('No accessible source for this path', Consts::ERROR_CODE_FORBIDDEN);
+	}
 
-		return self::makeSource([], $this, 'default');
+	public function checkSourcePermission(
+		ISource $source,
+		string $action,
+		string $path,
+		string $extension = '*'
+	): void {
+		$this->access->checkPermission($this->getUserRole(), $action, $path, $extension);
+		$source->access->checkPermission($source->getUserRole(), $action, $path, $extension);
 	}
 }
 

@@ -91,11 +91,36 @@ class ConfigTest extends Unit {
 
 		$compatible = $config->getCompatibleSource('');
 
-		$this->assertNotEquals($compatible, $config);
-		$this->assertEquals(
-			$compatible->getRoot(),
-			$config->getSource('default')->getRoot()
-		);
-		$this->assertEquals($compatible->parent, $config);
+		$this->assertSame($config->getSource('default'), $compatible);
+	}
+
+	public function testConfiguredSourcesEnforceTheirOwnPermissions(): void {
+		$config = new Config([
+			'sources' => [
+				'read-only' => [
+					'root' => __DIR__,
+					'accessControl' => [['FILE_UPLOAD' => false]],
+				],
+				'writable' => ['root' => __DIR__],
+			],
+		], null);
+		Jodit::$app->action = 'fileUpload';
+
+		$this->assertSame($config->sources['writable'], $config->getCompatibleSource());
+		$this->expectExceptionCode(403);
+		$config->getSource('read-only');
+	}
+
+	public function testCompatibleSourceRequiresAnAuthorizedSource(): void {
+		$config = new Config([
+			'root' => __DIR__,
+			'sources' => [
+				'read-only' => ['accessControl' => [['FILE_UPLOAD' => false]]],
+			],
+		], null);
+		Jodit::$app->action = 'fileUpload';
+
+		$this->expectExceptionCode(403);
+		$config->getCompatibleSource();
 	}
 }

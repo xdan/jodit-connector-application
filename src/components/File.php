@@ -77,6 +77,27 @@ class File extends IFile {
 		return true;
 	}
 
+	public static function canUpload(string $filename, ISource $source): bool {
+		$extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+		return $extension !== ''
+			&& !in_array($extension, ['svg', 'svgz'], true)
+			&& in_array($extension, $source->extensions, true);
+	}
+
+	public static function validateUpload(string $path, string $filename, ISource $source): void {
+		$extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+		$file = self::create($path);
+
+		if (!self::canUpload($filename, $source) ||
+			(in_array($extension, $source->imageExtensions, true) && !$file->isImage())) {
+			throw new Exception('File type is not in the whitelist', Consts::ERROR_CODE_FORBIDDEN);
+		}
+
+		if ($source->maxFileSize && $file->getSize() > Helper::convertToBytes($source->maxFileSize)) {
+			throw new Exception('File size exceeds the maximum allowed size', Consts::ERROR_CODE_FORBIDDEN);
+		}
+	}
+
 	public function isDirectory(): bool {
 		return is_dir($this->path);
 	}

@@ -165,30 +165,20 @@ abstract class Helper {
 		return self::$slugify->slugify($name);
 	}
 
-	/**
-	 * Download remote file on server
-	 * @throws Exception
-	 */
-	/**
-	 * SSRF guard for user-supplied download URLs.
-	 *
-	 * Only http/https is allowed, and the host must not resolve to a loopback,
-	 * private, link-local (cloud metadata) or reserved address — so the connector
-	 * can't be turned into a proxy for internal services. Hostnames are resolved
-	 * so a name pointing at an internal IP is caught too.
-	 *
-	 * @throws Exception
-	 */
 	public static function assertPublicHttpUrl(string $url): void {
-		$parts = parse_url($url);
-		$scheme = strtolower($parts['scheme'] ?? '');
+		self::resolvePublicHttpUrl($url);
+	}
 
-		if ($scheme !== 'http' && $scheme !== 'https') {
-			throw new Exception(
-				'Only http and https URLs are allowed',
-				Consts::ERROR_CODE_BAD_REQUEST
-			);
+	public static function assertHttpScheme(string $scheme): void {
+		if (!in_array(strtolower($scheme), ['http', 'https'], true)) {
+			throw new Exception('Only http and https URLs are allowed', Consts::ERROR_CODE_BAD_REQUEST);
 		}
+	}
+
+	/** @return string[] */
+	private static function resolvePublicHttpUrl(string $url): array {
+		$parts = parse_url($url);
+		self::assertHttpScheme($parts['scheme'] ?? '');
 
 		$host = strtolower(trim($parts['host'] ?? '', '[]'));
 
@@ -245,63 +235,70 @@ abstract class Helper {
 				);
 			}
 		}
+
+		return $ips;
 	}
 
 	private static function isPrivateIp(string $ip): bool {
-		if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-			// No private + no reserved range (covers 10/8, 172.16/12, 192.168/16,
-			// 127/8, 169.254/16, 0/8, 240/4, …).
-			return !filter_var(
-				$ip,
-				FILTER_VALIDATE_IP,
-				FILTER_FLAG_IPV4 |
-					FILTER_FLAG_NO_PRIV_RANGE |
-					FILTER_FLAG_NO_RES_RANGE
-			);
+		if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+			return true;
 		}
 
-		if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-			$lower = strtolower($ip);
-
-			if ($lower === '::1' || $lower === '::') {
-				return true;
-			}
-
-			if (preg_match('/^::ffff:(\d+\.\d+\.\d+\.\d+)$/', $ip, $m)) {
-				return self::isPrivateIp($m[1]);
-			}
-
-			// fc00::/7 (unique local) and fe80::/10 (link-local).
-			return (bool) (preg_match('/^f[cd]/', $lower) ||
-				preg_match('/^fe[89ab]/', $lower));
+		$packed = inet_pton($ip);
+		if ($packed === false) {
+			return true;
 		}
 
-		return true; // not a valid IP → treat as unsafe
+		if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
+			$mapped = inet_ntop(substr($packed, 12));
+			return $mapped === false || self::isPrivateIp($mapped);
+		}
+
+		$first = ord($packed[0]);
+		if (strlen($packed) === 16 ? ($first & 0xe0) !== 0x20 : $first >= 224) {
+			return true;
+		}
+
+		$flags = defined('FILTER_FLAG_GLOBAL_RANGE')
+			? constant('FILTER_FLAG_GLOBAL_RANGE')
+			: FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+		return !filter_var($ip, FILTER_VALIDATE_IP, $flags);
 	}
 
-	/**
-	 * Fetch a URL without letting redirects escape the SSRF guard: redirects are
-	 * followed manually and every hop is re-validated with
-	 * {@see self::assertPublicHttpUrl()}.
-	 *
-	 * @throws Exception
-	 */
-	private static function fetchRestricted(
+	private static function fetchHttp(
 		string $url,
+		bool $restrictToPublic,
 		int $maxRedirects = 5
 	): string {
 		$current = $url;
 
 		for ($hop = 0; ; $hop++) {
-			self::assertPublicHttpUrl($current);
+			$parts = parse_url($current);
+			$scheme = strtolower($parts['scheme'] ?? '');
+			self::assertHttpScheme($scheme);
+			$ips = $restrictToPublic ? self::resolvePublicHttpUrl($current) : [];
 
 			$ch = curl_init($current);
-			curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-			curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 0);
-			curl_setopt($ch, CURLOPT_HEADER, 0);
-			curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-			curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
-			curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+			if ($ch === false || !curl_setopt_array($ch, [
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_FOLLOWLOCATION => false,
+				CURLOPT_CONNECTTIMEOUT => 30,
+				CURLOPT_TIMEOUT => 60,
+			])) {
+				throw new Exception('Unable to initialize download', Consts::ERROR_CODE_BAD_REQUEST);
+			}
+
+			if ($restrictToPublic) {
+				$port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+				$ip = $ips[0];
+				$address = str_contains($ip, ':') ? '[' . $ip . ']' : $ip;
+				if (!curl_setopt_array($ch, [
+					CURLOPT_PROXY => '',
+					CURLOPT_CONNECT_TO => ['::' . $address . ':' . $port],
+				])) {
+					throw new Exception('Unable to secure download connection', Consts::ERROR_CODE_BAD_REQUEST);
+				}
+			}
 
 			$body = curl_exec($ch);
 			$status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -320,7 +317,7 @@ abstract class Helper {
 				continue;
 			}
 
-			if ($body === false || $status >= 400) {
+			if ($body === false || $status < 200 || $status >= 300) {
 				throw new Exception(
 					'File was not loaded',
 					Consts::ERROR_CODE_BAD_REQUEST
@@ -336,65 +333,44 @@ abstract class Helper {
 		string $destinationFilename,
 		bool $restrictToPublic = false
 	): void {
-		if (!ini_get('allow_url_fopen') && !function_exists('curl_init')) {
-			throw new Exception('allow_url_fopen is disabled', 501);
+		$raw = self::fetchHttp($url, $restrictToPublic);
+		if ($raw === '') {
+			throw new Exception('File was not loaded', Consts::ERROR_CODE_BAD_REQUEST);
+		}
+		if (file_put_contents($destinationFilename, $raw) !== strlen($raw)) {
+			throw new Exception('Unable to stage download', Consts::ERROR_CODE_IS_NOT_WRITEBLE);
+		}
+	}
+
+	public static function publishNewFile(string $validatedFile, string $destination): void {
+		$directory = dirname($destination);
+		$staged = tempnam($directory, '.jodit-upload-');
+		if ($staged === false) {
+			throw new Exception('Unable to stage download', Consts::ERROR_CODE_IS_NOT_WRITEBLE);
 		}
 
-		$response = parse_url($url);
-		if (
-			!$response or
-			empty($response['host']) or
-			empty($response['scheme'])
-		) {
-			throw new Exception('Invalid URL', 501);
-		}
+		try {
+			if (dirname($staged) !== realpath($directory) ||
+				!copy($validatedFile, $staged) ||
+				!chmod($staged, 0666 & ~umask())) {
+				throw new Exception('Unable to stage download', Consts::ERROR_CODE_IS_NOT_WRITEBLE);
+			}
 
-		$message = 'File was not loaded';
-
-		if ($restrictToPublic) {
-			$raw = self::fetchRestricted($url);
-		} elseif (function_exists('curl_init')) {
 			try {
-				$raw = file_get_contents($url);
+				$published = @link($staged, $destination);
 			} catch (Exception $e) {
-				throw new Exception($message, Consts::ERROR_CODE_BAD_REQUEST);
-			}
-		} else {
-			$ch = curl_init($url);
-
-			curl_setopt($ch, CURLOPT_HEADER, 0);
-			curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-			curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 1);
-			curl_setopt($ch, CURLOPT_BINARYTRANSFER, 1);
-			curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-			curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30); // таймаут4
-
-			$response = parse_url($url);
-			curl_setopt(
-				$ch,
-				CURLOPT_REFERER,
-				$response['scheme'] . '://' . $response['host']
-			);
-			curl_setopt(
-				$ch,
-				CURLOPT_USERAGENT,
-				'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_3) ' .
-					'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/71.0.3578.99 YaBrowser/19.1.1.907 Yowser/2.5 Safari/537.36'
-			);
-
-			$raw = curl_exec($ch);
-
-			if (!$raw) {
-				throw new Exception($message, Consts::ERROR_CODE_BAD_REQUEST);
+				$published = false;
 			}
 
-			curl_close($ch);
-		}
-
-		if ($raw) {
-			file_put_contents($destinationFilename, $raw);
-		} else {
-			throw new Exception($message, Consts::ERROR_CODE_BAD_REQUEST);
+			if (!$published) {
+				clearstatcache(true, $destination);
+				if (file_exists($destination) || is_link($destination)) {
+					throw new Exception('File already exists', Consts::ERROR_CODE_CONFLICT);
+				}
+				throw new Exception('Unable to publish download', Consts::ERROR_CODE_IS_NOT_WRITEBLE);
+			}
+		} finally {
+			unlink($staged);
 		}
 	}
 

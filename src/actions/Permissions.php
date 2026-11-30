@@ -28,8 +28,8 @@ trait Permissions {
 				$allow = false;
 
 				try {
-					$this->config->access->checkPermission(
-						$this->config->getUserRole(),
+					$this->config->checkSourcePermission(
+						$source,
 						$permission,
 						$source->getPath()
 					);

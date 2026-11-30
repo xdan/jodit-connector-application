@@ -1,6 +1,7 @@
 <?php
 
 use Jodit\components\File;
+use Jodit\sources\FileSystem;
 
 class FileWrapperTest extends \Codeception\Test\Unit {
 	/**
@@ -37,5 +38,14 @@ class FileWrapperTest extends \Codeception\Test\Unit {
 			realpath(__DIR__ . '/../files/folder1/алина test15510.jpg'),
 			$this->file->getPath()
 		);
+	}
+
+	public function testSvgRemainsReadableButCannotBeUploaded(): void {
+		$source = new FileSystem([], new \Jodit\components\Config([], null));
+		$path = __DIR__ . '/../files/check.svg';
+		$this->assertTrue(File::create($path)->isSafeFile($source));
+
+		$this->expectExceptionCode(403);
+		File::validateUpload($path, 'check.svg', $source);
 	}
 }
