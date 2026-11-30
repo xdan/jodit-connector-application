@@ -9,6 +9,10 @@
 > - :house: [Internal]
 > - :nail_care: [Polish]
 
+## 3.0.62
+
+- Harden source permissions and file upload handling. Remote imports preserve existing files and use the requested destination, while SVG and SVGZ uploads are rejected.
+
 ## 3.0.61
 
 #### :rocket: New Feature
